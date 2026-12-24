@@ -49,7 +49,8 @@ static int		 args2string(struct string *, int, char **);
 static void		 filter_compile(struct bpf_program *, int, int,
 			     const char *);
 
-static int		 iface_match(struct spanner_config *,
+static struct spanner_iface *
+			 iface_match(struct spanner_config *,
 			     uid_t, gid_t, const gid_t *, int,
 			     const char *);
 
@@ -98,6 +99,7 @@ main(int argc, char *argv[])
 	int bpfd;
 	const char *errstr;
 	struct spanner_config *c;
+	char *iffilter = NULL;
 
 	uid_t ruid, euid, suid;
 	gid_t gid;
@@ -197,10 +199,21 @@ main(int argc, char *argv[])
 	if (setresuid(-1, ruid, ruid) == -1)
 		err(1, "setresuid drop");
 
-	if (!iface_match(c, ruid, gid, gidset, gidsetlen, ifname))
-		errc(1, ENXIO, "%s", ifname);
+	if (ruid != 0) {
+		struct spanner_iface *iface;
 
-	clear_config(c);
+		iface = iface_match(c, ruid, gid, gidset, gidsetlen, ifname);
+		if (iface == NULL)
+			errc(1, ENXIO, "%s", ifname);
+
+		if (iface->i_filter != NULL) {
+			/* move the filter here before clearing the config */
+			iffilter = iface->i_filter;
+			iface->i_filter = NULL;
+		}
+
+		clear_config(c);
+	}
 
 	if (buflen == -1) {
 		buflen = bpf_getbuflen(bpfd);
@@ -227,9 +240,25 @@ main(int argc, char *argv[])
 			dltname = "(dlt-unknown)";
 	}
 
-	if (filter.buf != NULL)
+	if (iffilter != NULL && filter.buf != NULL) {
+		char *expr;
+
+		filter_compile(&bf, dlt, snaplen, iffilter);
+		pcap_freecode(&bf);
 		filter_compile(&bf, dlt, snaplen, filter.buf);
-	else {
+		pcap_freecode(&bf);
+
+		if (asprintf(&expr, "(%s) and (%s)",
+		    iffilter, filter.buf) == -1)
+			errx(1, "filter concat");
+
+		filter_compile(&bf, dlt, snaplen, expr);
+		free(expr);
+	} else if (iffilter != NULL) {
+		filter_compile(&bf, dlt, snaplen, iffilter);
+	} else if (filter.buf != NULL) {
+		filter_compile(&bf, dlt, snaplen, filter.buf);
+	} else {
 		insns[0].k = snaplen;
 		bf.bf_insns = insns;
 		bf.bf_len = nitems(insns);
@@ -587,15 +616,13 @@ gidset_match(const gid_t *gidset, int gidsetlen, gid_t gid)
 	return (0);
 }
 
-static int
+static struct spanner_iface *
 iface_match(struct spanner_config *c,
     uid_t uid, gid_t gid, const gid_t *gidset, int gidsetlen,
     const char *ifname)
 {
 	struct spanner_iface *iface;
-
-	if (uid == 0)
-		return (1); /* root is root */
+	gid_t igid;
 
 	TAILQ_FOREACH(iface, &c->c_ifaces, i_entry) {
 		switch (iface->i_priv.p_type) {
@@ -604,8 +631,9 @@ iface_match(struct spanner_config *c,
 				continue;
 			break;
 		case PRIV_GID:
-			if (iface->i_priv.p_id.gid != gid &&
-			    !gidset_match(gidset, gidsetlen, gid))
+			igid = iface->i_priv.p_id.gid;
+			if (gid != igid &&
+			    !gidset_match(gidset, gidsetlen, igid))
 				continue;
 			break;
 		default:
@@ -613,8 +641,8 @@ iface_match(struct spanner_config *c,
 		}
 
 		if (strcmp(iface->i_ifname, ifname) == 0)
-			return (1);
+			return (iface);
 	}
 
-	return (0);
+	return (NULL);
 }

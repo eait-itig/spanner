@@ -109,7 +109,7 @@ typedef struct {
 %token	ERROR
 %token	<v.string>		STRING
 %token	<v.number>		NUMBER
-%type	<v.string>		string
+%type	<v.string>		string filter
 %type	<v.priv>		match priv priv_user priv_group
 
 %%
@@ -168,14 +168,7 @@ varset		: STRING '=' string		{
 		}
 		;
 
-optnl		: '\n' optnl
-		|
-		;
-
-nl		: '\n' optnl		/* one or more newlines */
-		;
-
-interface	: match INTERFACE STRING {
+interface	: match INTERFACE STRING filter {
 			struct spanner_iface *iface;
 
 			iface = malloc(sizeof(*iface));
@@ -188,7 +181,16 @@ interface	: match INTERFACE STRING {
 
 			iface->i_priv = $1;
 			iface->i_ifname = $3;
+			iface->i_filter = $4;
 			TAILQ_INSERT_TAIL(&conf->c_ifaces, iface, i_entry);
+		}
+		;
+
+filter		: FILTER string {
+			$$ = $2;
+		}
+		| /* nothing */ {
+			$$ = NULL;
 		}
 		;
 
@@ -263,6 +265,7 @@ lookup(const char *s)
 {
 	/* this has to be sorted always */
 	static const struct keywords keywords[] = {
+		{"filter",		FILTER},
 		{"group",		GROUP},
 		{"interface",		INTERFACE},
 		{"match",		MATCH},
@@ -700,6 +703,7 @@ clear_config(struct spanner_config *c)
 		TAILQ_REMOVE(&c->c_ifaces, iface, i_entry);
 		free(iface->i_priv.p_name);
 		free(iface->i_ifname);
+		free(iface->i_filter);
 		free(iface);
 	}
 

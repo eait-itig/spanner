@@ -41,6 +41,7 @@ struct spanner_iface {
 
 	struct spanner_priv	 i_priv;
 	char			*i_ifname;
+	char			*i_filter;
 };
 
 TAILQ_HEAD(spanner_ifaces, spanner_iface);

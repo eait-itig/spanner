@@ -26,7 +26,6 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
-#include <pwd.h>
 #include <limits.h>
 #include <errno.h>
 #include <err.h>
@@ -43,7 +42,6 @@
 #endif
 
 #define _DEV_BPF	"/dev/bpf"
-#define SPANNER_USER	"_spanner"
 #define SPANNER_CONF	"/etc/spanner.conf"
 
 static int		 args2string(struct string *, int, char **);
@@ -51,7 +49,9 @@ static int		 args2string(struct string *, int, char **);
 static void		 filter_compile(struct bpf_program *, int, int,
 			     const char *);
 
-static int		 iface_match(struct spanner_config *, const char *);
+static int		 iface_match(struct spanner_config *,
+			     uid_t, gid_t, const gid_t *, int,
+			     const char *);
 
 static int		 bpf_open(void);
 static int		 bpf_getbuflen(int);
@@ -100,21 +100,25 @@ main(int argc, char *argv[])
 	struct spanner_config *c;
 
 	uid_t ruid, euid, suid;
+	gid_t gid;
+	gid_t *gidset;
+	int gidsetlen;
 
 	if (getresuid(&ruid, &euid, &suid) == -1)
 		err(1, "getresuid");
 
-	if (ruid == 0) {
-		struct passwd *pw = getpwnam(SPANNER_USER);
-		if (pw == NULL)
-			err(1, "%s user not found", SPANNER_USER);
-
-		ruid = pw->pw_uid;
-		pw = NULL;
-	}
-
 	if (setresuid(-1, ruid, -1) == -1)
 		err(1, "setresuid lower euid");
+
+	gid = getgid();
+
+	gidset = calloc(NGROUPS_MAX, sizeof(*gidset));
+	if (gidset == NULL)
+		err(1, NULL);
+
+	gidsetlen = getgroups(NGROUPS_MAX, gidset);
+	if (gidsetlen == -1)
+		err(1, "getgroups(%d)", NGROUPS_MAX);
 
 	while ((ch = getopt(argc, argv, "b:D:i:pPs:y:w:")) != -1) {
 		switch (ch) {
@@ -193,7 +197,7 @@ main(int argc, char *argv[])
 	if (setresuid(-1, ruid, ruid) == -1)
 		err(1, "setresuid drop");
 
-	if (!iface_match(c, ifname))
+	if (!iface_match(c, ruid, gid, gidset, gidsetlen, ifname))
 		errc(1, ENXIO, "%s", ifname);
 
 	clear_config(c);
@@ -571,11 +575,43 @@ filter_compile(struct bpf_program *bf, int dlt, int snaplen, const char *expr)
 }
 
 static int
-iface_match(struct spanner_config *c, const char *ifname)
+gidset_match(const gid_t *gidset, int gidsetlen, gid_t gid)
+{
+	int i;
+
+	for (i = 0; i < gidsetlen; i++) {
+		if (gidset[i] == gid)
+			return (1);
+	}
+
+	return (0);
+}
+
+static int
+iface_match(struct spanner_config *c,
+    uid_t uid, gid_t gid, const gid_t *gidset, int gidsetlen,
+    const char *ifname)
 {
 	struct spanner_iface *iface;
 
+	if (uid == 0)
+		return (1); /* root is root */
+
 	TAILQ_FOREACH(iface, &c->c_ifaces, i_entry) {
+		switch (iface->i_priv.p_type) {
+		case PRIV_UID:
+			if (iface->i_priv.p_id.uid != uid)
+				continue;
+			break;
+		case PRIV_GID:
+			if (iface->i_priv.p_id.gid != gid &&
+			    !gidset_match(gidset, gidsetlen, gid))
+				continue;
+			break;
+		default:
+			abort();
+		}
+
 		if (strcmp(iface->i_ifname, ifname) == 0)
 			return (1);
 	}

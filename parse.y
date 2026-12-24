@@ -40,6 +40,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <pwd.h>
+#include <grp.h>
 
 #include "spanner.h"
 
@@ -93,6 +95,7 @@ typedef struct {
 		int			 i;
 		int64_t			 number;
 		char			*string;
+		struct spanner_priv	 priv;
 	} v;
 	int lineno;
 } YYSTYPE;
@@ -100,12 +103,14 @@ typedef struct {
 %}
 
 %token  PRESET INTERFACE
+%token	MATCH USER GROUP
 %token	FILTER
 %token	INCLUDE
 %token	ERROR
 %token	<v.string>		STRING
 %token	<v.number>		NUMBER
 %type	<v.string>		string
+%type	<v.priv>		match priv priv_user priv_group
 
 %%
 
@@ -170,20 +175,62 @@ optnl		: '\n' optnl
 nl		: '\n' optnl		/* one or more newlines */
 		;
 
-interface	: INTERFACE STRING {
+interface	: match INTERFACE STRING {
 			struct spanner_iface *iface;
 
 			iface = malloc(sizeof(*iface));
 			if (iface == NULL) {
 				yyerror("interface alloc: %s", strerror(errno));
-                                free($2);
-                                YYERROR;
+				free($1.p_name);
+				free($3);
+				YYERROR;
 			}
 
-			iface->i_ifname = $2;
+			iface->i_priv = $1;
+			iface->i_ifname = $3;
 			TAILQ_INSERT_TAIL(&conf->c_ifaces, iface, i_entry);
 		}
 		;
+
+match		: MATCH priv {
+			$$ = $2;
+		}
+		;
+
+priv		: priv_user {
+			$$ = $1;
+		}
+		| priv_group {
+			$$ = $1;
+		}
+		;
+
+priv_user	: USER STRING {
+			struct passwd *pw;
+
+			$$.p_type = PRIV_UID;
+			$$.p_name = $2;
+			$$.p_id.uid = -1;
+
+			pw = getpwnam($2);
+			if (pw != NULL)
+				$$.p_id.uid = pw->pw_uid;
+		}
+		;
+
+priv_group	: GROUP STRING {
+			struct group *gr;
+
+			$$.p_type = PRIV_GID;
+			$$.p_name = $2;
+			$$.p_id.gid = -1;
+
+			gr = getgrnam($2);
+			if (gr != NULL)
+				$$.p_id.gid = gr->gr_gid;
+		}
+		;
+
 %%
 
 struct keywords {
@@ -216,7 +263,10 @@ lookup(const char *s)
 {
 	/* this has to be sorted always */
 	static const struct keywords keywords[] = {
+		{"group",		GROUP},
 		{"interface",		INTERFACE},
+		{"match",		MATCH},
+		{"user",		USER},
 	};
 	const struct keywords	*p;
 
@@ -648,6 +698,7 @@ clear_config(struct spanner_config *c)
 
 	while ((iface = TAILQ_FIRST(&c->c_ifaces)) != NULL) {
 		TAILQ_REMOVE(&c->c_ifaces, iface, i_entry);
+		free(iface->i_priv.p_name);
 		free(iface->i_ifname);
 		free(iface);
 	}

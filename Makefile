@@ -8,9 +8,7 @@ LDADD=		-lpcap
 DPADD=		${LIBPCAP}
 
 BINDIR=		/opt/local/bin
-BINOWN=		root
-BINGRP=		spanner
-BINMODE=	4550
+BINMODE=	4555
 
 WARNINGS=	Yes
 DEBUG=		-g

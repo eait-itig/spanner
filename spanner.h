@@ -21,9 +21,25 @@ struct string {
 	size_t	 len; /* doesn't count the trailing nul */
 };
 
+enum spanner_priv_type {
+	PRIV_UID,
+	PRIV_GID,
+};
+
+struct spanner_priv {
+	char			*p_name;
+	enum spanner_priv_type	 p_type;
+	struct {
+		uid_t			 uid;
+		gid_t			 gid;
+	}			 p_id;
+};
+
 struct spanner_iface {
 	TAILQ_ENTRY(spanner_iface)
 				 i_entry;
+
+	struct spanner_priv	 i_priv;
 	char			*i_ifname;
 };
 
